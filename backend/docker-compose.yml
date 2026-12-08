@@ -1,0 +1,58 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: quickbill-mysql
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-quick_bill_local}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-quickbill_pass}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: quickbill-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: .
+    container_name: quickbill-backend
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-quick_bill_local}
+      DB_USERNAME: ${DB_USERNAME:-root}
+      DB_PASSWORD: ${DB_PASSWORD:-quickbill_pass}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET:-ChangeThisToAStrongSecretKeyAtLeast32Chars}
+      JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
+      ADMIN_NAME: ${ADMIN_NAME:-QuickBill Admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@quickbill.com}
+      ADMIN_PHONE: ${ADMIN_PHONE:-9999999999}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin@1234}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+
+volumes:
+  mysql_data:
+

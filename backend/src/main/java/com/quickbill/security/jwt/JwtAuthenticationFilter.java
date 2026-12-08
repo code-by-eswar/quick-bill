@@ -1,5 +1,7 @@
 package com.quickbill.security.jwt;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,19 +16,24 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.Date;
 import java.util.List;
 
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter
         extends OncePerRequestFilter {
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final Logger log =
             LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+
+    private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtService jwtService;
 
@@ -35,6 +42,7 @@ public class JwtAuthenticationFilter
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain)
+            FilterChain filterChain) throws ServletException, IOException {
 
             throws ServletException, IOException {
 
@@ -45,6 +53,10 @@ public class JwtAuthenticationFilter
         String authHeader = request.getHeader("Authorization");
 
         log.info("Authorization Header: {}", authHeader);
+        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
 
         // check bearer token existence
         if (authHeader == null
@@ -52,6 +64,8 @@ public class JwtAuthenticationFilter
 
             log.warn("JWT token missing or invalid format");
 
+        String token = authHeader.substring(BEARER_PREFIX.length()).trim();
+        if (token.isEmpty()) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -62,9 +76,19 @@ public class JwtAuthenticationFilter
         log.info("JWT token extracted successfully");
 
         try {
+            Claims claims = jwtService.extractAllClaims(token);
+            String email = claims.getSubject();
+            String role = claims.get("role", String.class);
+            Date expiration = claims.getExpiration();
 
             // extract email from token
             String email = jwtService.extractUsername(token);
+            if (email != null
+                    && role != null
+                    && !role.isBlank()
+                    && expiration != null
+                    && expiration.after(new Date())
+                    && SecurityContextHolder.getContext().getAuthentication() == null) {
 
             log.info("JWT belongs to user: {}", email);
 
@@ -92,7 +116,10 @@ public class JwtAuthenticationFilter
                                                 "ROLE_" + role
                                         )
                                 )
+                                List.of(new SimpleGrantedAuthority("ROLE_" + role))
                         );
+                authentication.setDetails(
+                        new WebAuthenticationDetailsSource().buildDetails(request));
 
                 // set authentication in security context
                 SecurityContextHolder.getContext()
@@ -104,12 +131,18 @@ public class JwtAuthenticationFilter
             } else {
 
                 log.warn("JWT token validation failed");
+                SecurityContextHolder.getContext().setAuthentication(authentication);
+                log.debug("Authenticated request for user: {}", email);
             }
 
         } catch (Exception ex) {
 
             log.error("JWT processing failed: {}",
                     ex.getMessage());
+        } catch (JwtException | IllegalArgumentException ex) {
+            SecurityContextHolder.clearContext();
+            log.warn("JWT validation failed for URI {}: {}",
+                    request.getRequestURI(), ex.getMessage());
         }
 
         // continue request flow

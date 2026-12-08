@@ -12,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,7 +32,9 @@ public class LowStockAlertService {
 
     private final LowStockEmailService lowStockEmailService;
 
+    @Transactional(readOnly = true)
     public void checkLowStockProducts() {
+        log.debug("Starting low stock products check");
 
         log.info("Starting low stock products check");
 
@@ -39,18 +42,34 @@ public class LowStockAlertService {
         List<Product> lowStockProducts =
                 productRepository.findLowStockProducts();
 
+        List<Product> lowStockProducts = productRepository.findLowStockProducts();
         if (lowStockProducts.isEmpty()) {
+            log.debug("No low stock products found");
+            return;
+        }
 
             log.info("No low stock products found");
+        List<Product> productsToNotify = lowStockProducts.stream()
+                .filter(product -> !redisAlertService.isAlertAlreadySent(product.getId()))
+                .toList();
 
+        if (productsToNotify.isEmpty()) {
+            log.debug("No new low stock alerts to send");
             return;
         }
 
         // Step 2 : Filter only newly detected low stock products
         List<Product> productsToNotify =
                 new ArrayList<>();
+        List<User> activeAdmins = userRepository.findByRoleAndIsActiveTrue(Role.ADMIN);
+        if (activeAdmins.isEmpty()) {
+            log.warn("No active admin users found; cannot send low stock alert email");
+            return;
+        }
 
         for (Product product : lowStockProducts) {
+        String emailBody = buildEmailBody(productsToNotify);
+        boolean sentToAtLeastOneAdmin = false;
 
             boolean alreadyAlerted =
                     redisAlertService.isAlertAlreadySent(
@@ -63,6 +82,17 @@ public class LowStockAlertService {
                         product.getName());
 
                 continue;
+        for (User admin : activeAdmins) {
+            try {
+                lowStockEmailService.sendEmail(
+                        admin.getEmail(),
+                        "QuickBill Low Stock Alert",
+                        emailBody);
+                sentToAtLeastOneAdmin = true;
+                log.info("Low stock email sent successfully to {}", admin.getEmail());
+            } catch (RuntimeException ex) {
+                log.error("Failed to send low stock email to {}: {}",
+                        admin.getEmail(), ex.getMessage());
             }
 
             log.info(
@@ -79,7 +109,13 @@ public class LowStockAlertService {
                     "No new low stock alerts to send");
 
             return;
+        if (sentToAtLeastOneAdmin) {
+            for (Product product : productsToNotify) {
+                redisAlertService.markAlertAsSent(product.getId());
+            }
+            log.info("Marked {} products as low-stock alerted", productsToNotify.size());
         }
+    }
 
         // Step 4 : Find Admin
         User admin =
@@ -92,11 +128,14 @@ public class LowStockAlertService {
         StringBuilder emailBody =
                 new StringBuilder();
 
+    private String buildEmailBody(List<Product> products) {
+        StringBuilder emailBody = new StringBuilder();
         emailBody.append("Hello Admin,\n\n")
                 .append("The following products are newly detected as low stock:\n\n");
 
         for (Product product : productsToNotify) {
 
+        for (Product product : products) {
             emailBody.append("Product : ")
                     .append(product.getName())
                     .append("\nCurrent Stock : ")
@@ -130,5 +169,6 @@ public class LowStockAlertService {
         log.info(
                 "Total newly alerted products: {}",
                 productsToNotify.size());
+        return emailBody.toString();
     }
 }
